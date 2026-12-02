@@ -82,7 +82,8 @@
 
 	<div class="row"><div class="col-md">
 		Pick up to 128 raw output channels to monitor. Choose a configured model to add its
-		channels directly, or enter a raw channel number manually. Changes apply immediately.
+		channels directly, or enter raw channel numbers manually - a single channel, a range
+		(e.g. 1-16), or a comma-separated list (e.g. 1-16, 20, 32-40). Changes apply immediately.
 	</div></div>
 
 	<div class="row align-items-center" style="margin-top:8px;">
@@ -102,9 +103,9 @@
 	</div>
 
 	<div class="row align-items-center" style="margin-top:8px;">
-		<div class="col-auto">Or add a specific channel:</div>
+		<div class="col-auto">Or add specific channels:</div>
 		<div class="col-auto">
-			Channel # <input type="number" id="ekgManualChannel" class="form-control form-control-sm d-inline-block" min="1" style="width:100px;">
+			Channels <input type="text" id="ekgManualChannel" class="form-control form-control-sm d-inline-block" placeholder="e.g. 1-16, 20, 32-40" title="A channel number, a range (start-end), or a comma-separated list of either" style="width:180px;" onkeydown="if (event.key === 'Enter') ekgAddManualChannel();">
 		</div>
 		<div class="col-auto">
 			Label <input type="text" id="ekgLabel" class="form-control form-control-sm d-inline-block" placeholder="optional label" style="width:180px;">
@@ -390,6 +391,7 @@ function ekgAddModelChannels() {
 	var channels = ekgModelChannels(ekgSelectedModel);
 	var toAdd = channels.length;
 	var added = 0;
+	var firstAdded = null;
 	for (var i = 0; i < toAdd; i++) {
 		if (ekgPicked.length >= EKG_MAX_CHANNELS) break;
 		var channel = channels[i];
@@ -399,15 +401,34 @@ function ekgAddModelChannels() {
 		}
 		if (exists) continue;
 		ekgPicked.push({ channel: channel, label: ekgSelectedModel.Name + ' Ch' + (i + 1) });
+		if (firstAdded === null || channel < firstAdded) firstAdded = channel;
 		added++;
 	}
 	// Jump to the tab holding what was just added, so it's visible right away
 	// instead of silently landing on a tab the user isn't looking at.
-	if (added > 0) ekgActiveTab = Math.floor((ekgPicked.length - 1) / EKG_CHANNELS_PER_TAB);
+	ekgSortPicked();
+	if (added > 0) ekgFocusChannel(firstAdded);
 	ekgSave();
 	if (added < toAdd) {
 		alert('Added ' + added + ' of ' + toAdd + ' channels - the ' + EKG_MAX_CHANNELS +
 			' channel monitoring limit was reached or some were already in the list.');
+	}
+}
+
+// Keeps the monitored list in ascending channel order, so newly added
+// channels slot in among existing ones instead of being appended at the end.
+function ekgSortPicked() {
+	ekgPicked.sort(function (a, b) { return a.channel - b.channel; });
+}
+
+// After a sort, switch to the tab holding the given channel so whatever was
+// just added is visible right away.
+function ekgFocusChannel(channel) {
+	for (var i = 0; i < ekgPicked.length; i++) {
+		if (ekgPicked[i].channel === channel) {
+			ekgActiveTab = Math.floor(i / EKG_CHANNELS_PER_TAB);
+			return;
+		}
 	}
 }
 
@@ -417,28 +438,79 @@ function ekgRemoveAllChannels() {
 	ekgSave();
 }
 
+// Parses the manual channel box: a single channel ("5"), a range ("1-16"),
+// or a comma/space-separated list of either ("1-16, 20, 32-40"). Returns the
+// expanded channels in entry order with duplicates dropped, or a string error
+// message. Expansion stops once it exceeds EKG_MAX_CHANNELS, so a typo like
+// "1-1000000" can't build a giant array - nothing past the cap could be
+// monitored anyway.
+function ekgParseChannelList(text) {
+	var tokens = String(text).split(/[\s,;]+/).filter(function (t) { return t !== ''; });
+	if (!tokens.length) return 'Enter a channel number, a range (e.g. 1-16), or a comma-separated list.';
+	var channels = [];
+	var seen = {};
+	for (var i = 0; i < tokens.length; i++) {
+		var m = /^(\d+)(?:-(\d+))?$/.exec(tokens[i]);
+		if (!m) return '"' + tokens[i] + '" is not a valid channel or range (use e.g. 5 or 1-16).';
+		var a = parseInt(m[1], 10);
+		var b = m[2] !== undefined ? parseInt(m[2], 10) : a;
+		if (a < 1 || b < 1) return 'Channel numbers start at 1.';
+		if (b < a) return 'Range "' + tokens[i] + '" ends before it starts.';
+		for (var ch = a; ch <= b && channels.length <= EKG_MAX_CHANNELS; ch++) {
+			if (seen[ch]) continue;
+			seen[ch] = true;
+			channels.push(ch);
+		}
+	}
+	return channels;
+}
+
 function ekgAddManualChannel() {
-	var raw = parseInt(document.getElementById('ekgManualChannel').value, 10);
-	if (!raw || raw < 1) {
-		alert('Enter a valid channel number.');
+	var parsed = ekgParseChannelList(document.getElementById('ekgManualChannel').value);
+	if (typeof parsed === 'string') {
+		alert(parsed);
 		return;
 	}
 	if (ekgPicked.length >= EKG_MAX_CHANNELS) {
 		alert('Only ' + EKG_MAX_CHANNELS + ' channels can be monitored at once.');
 		return;
 	}
-	for (var i = 0; i < ekgPicked.length; i++) {
-		if (ekgPicked[i].channel === raw) {
-			alert('Channel ' + raw + ' is already in the list.');
-			return;
+	var labelBase = document.getElementById('ekgLabel').value;
+	var single = parsed.length === 1;
+	var added = 0, skippedExisting = 0, firstAdded = null;
+	for (var i = 0; i < parsed.length; i++) {
+		var channel = parsed[i];
+		var exists = false;
+		for (var j = 0; j < ekgPicked.length; j++) {
+			if (ekgPicked[j].channel === channel) { exists = true; break; }
 		}
+		if (exists) { skippedExisting++; continue; }
+		if (ekgPicked.length >= EKG_MAX_CHANNELS) break;
+		// A label applies as-is to a single channel; for several it becomes a
+		// prefix numbered like model channels ("Label Ch1", "Label Ch2", ...).
+		var label = labelBase
+			? (single ? labelBase : labelBase + ' Ch' + (i + 1))
+			: ('Channel ' + channel);
+		ekgPicked.push({ channel: channel, label: label });
+		if (firstAdded === null || channel < firstAdded) firstAdded = channel;
+		added++;
 	}
-	var label = document.getElementById('ekgLabel').value || ('Channel ' + raw);
-	ekgPicked.push({ channel: raw, label: label });
-	ekgActiveTab = Math.floor((ekgPicked.length - 1) / EKG_CHANNELS_PER_TAB);
-	document.getElementById('ekgManualChannel').value = '';
-	document.getElementById('ekgLabel').value = '';
-	ekgSave();
+	if (single && skippedExisting) {
+		alert('Channel ' + parsed[0] + ' is already in the list.');
+		return;
+	}
+	if (added > 0) {
+		ekgSortPicked();
+		ekgFocusChannel(firstAdded);
+		document.getElementById('ekgManualChannel').value = '';
+		document.getElementById('ekgLabel').value = '';
+		ekgSave();
+	}
+	if (added < parsed.length) {
+		var ofTotal = parsed.length > EKG_MAX_CHANNELS ? '' : ' of ' + parsed.length;
+		alert('Added ' + added + ofTotal + ' channels - the ' + EKG_MAX_CHANNELS +
+			' channel monitoring limit was reached or some were already in the list.');
+	}
 }
 
 // Removes a channel by its channel number (unique) from the live grid/staged list.
@@ -448,6 +520,7 @@ function ekgRemoveChannel(channel) {
 }
 
 function ekgSave() {
+	ekgSortPicked();
 	$.ajax({
 		url: 'api/plugin-apis/ChannelEKG/config',
 		method: 'POST',
@@ -455,6 +528,7 @@ function ekgSave() {
 		data: JSON.stringify(ekgPicked),
 		success: function (data) {
 			ekgPicked = data || [];
+			ekgSortPicked();
 			// The backend replaces its whole channel list on save, so every
 			// channel's sample buffer - even an unchanged one - restarts empty.
 			ekgHistory = {};
@@ -473,6 +547,7 @@ function ekgSave() {
 function ekgLoadCurrentConfig() {
 	$.getJSON('api/plugin-apis/ChannelEKG/config', function (data) {
 		ekgPicked = data || [];
+		ekgSortPicked();
 		ekgRenderLiveGrid();
 		ekgStartPolling();
 	});
@@ -499,12 +574,10 @@ function ekgRenderTabsNav() {
 
 	var html = '';
 	for (var t = 0; t < numTabs; t++) {
-		var first = t * EKG_CHANNELS_PER_TAB + 1;
-		var last = Math.min(first + EKG_CHANNELS_PER_TAB - 1, ekgPicked.length);
 		var active = (t === ekgActiveTab) ? ' active' : '';
 		html += '<li class="nav-item"><a href="#" class="nav-link' + active + '" role="tab" ' +
 			'aria-selected="' + (t === ekgActiveTab ? 'true' : 'false') + '" ' +
-			'onclick="ekgSelectTab(' + t + '); return false;">' + first + '-' + last + '</a></li>';
+			'onclick="ekgSelectTab(' + t + '); return false;">Page ' + (t + 1) + '</a></li>';
 	}
 	nav.innerHTML = html;
 	nav.style.display = '';
