@@ -20,7 +20,8 @@ exposes that data over HTTP:
 The web UI (`status.php`, under the Status menu as "Channel EKG") lets you
 pick channels either by choosing a configured model (adds its first real
 output channels, reusing FPP's own `/api/models` endpoint) or by entering a
-raw channel number, then polls the `data` endpoint every 250ms and draws a
+raw channels - a single number, a range like `1-16`, or a comma-separated
+list like `1-16, 20, 32-40` - then polls the `data` endpoint every 250ms and draws a
 live chart per channel with a small hand-rolled SVG renderer (no external JS
 dependency). Once more than 16 channels are picked, they're split across tabs
 of 16; only the active tab's charts are kept on screen, so switching tabs
